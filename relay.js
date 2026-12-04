@@ -91,7 +91,13 @@ sock.bind(UDP_PORT);
 // TeamSpeak-style: the host IS the server. One shared server "main", every account is in it.
 // Admin = ADMIN env nick, else the first registered account. Anyone creates channels; creator or admin deletes.
 const SERVER_NAME = process.env.SERVER_NAME || "GRunner";
-const isAdmin = me => key(me.nick) === key(process.env.ADMIN || "") || db.admin === key(me.nick);
+// Master token: whoever enters it in GRunner becomes admin. MASTER_TOKEN env, else generated once and kept in data/.
+if (!process.env.MASTER_TOKEN && !db.master) { db.master = rid(16); save(); }
+const MASTER = process.env.MASTER_TOKEN || db.master;
+try { fs.writeFileSync((process.env.DATA_DIR || "/app/data") + "/master-token.txt", MASTER + "
+", { mode: 0o600 }); } catch {}
+console.log("master token: see data/master-token.txt");
+const isAdmin = me => key(me.nick) === key(process.env.ADMIN || "") || db.admin === key(me.nick) || (db.admins || []).includes(key(me.nick));
 function main(me) {
   if (!db.servers.main) { db.servers.main = { id: "main", name: SERVER_NAME, code: "", owner: "", members: [], channels: [{ id: rid(3), name: "Общий" }, { id: rid(3), name: "Игра" }] }; save(); }
   const s = db.servers.main; s.name = SERVER_NAME;
@@ -122,6 +128,12 @@ const api = {
     return [200, { nick: a.nick, token: a.token }];
   },
   "GET /me": (_, me) => [200, { nick: me.nick, name: SERVER_NAME, servers: [view(main(me), me)] }],
+  "POST /admin/claim": ({ token }, me) => {
+    const a = Buffer.from(String(token || "")), b = Buffer.from(MASTER);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return [403, "Неверный мастер-токен"];
+    db.admins = db.admins || []; if (!db.admins.includes(key(me.nick))) db.admins.push(key(me.nick)); save();
+    return [200, view(main(me), me)];
+  },
   "GET /info": () => [200, { name: SERVER_NAME, accounts: Object.keys(db.accounts).length }],
   "POST /servers": ({ name }, me) => {
     name = String(name || "").trim();
