@@ -58,7 +58,7 @@ sock.on("message", (m, r) => {
     return;
   } else if (type === 2) {
     c.seen = Date.now();
-    if (m.length > 1400 || --c.tokens < 0) return;
+    if (m.length > 1400 || --c.tokens < 0 || (db.muted || []).includes(key(c.name))) return;
     for (const [oid, o] of clients) if (oid !== id && o.room === c.room) sock.send(m, o.port, o.addr);
   } else if (type === 3) {
     c.seen = Date.now(); sock.send(m, r.port, r.address);
@@ -72,6 +72,16 @@ sock.on("message", (m, r) => {
     const pkt = chatPacket(c.name, text);
     const h = history.get(c.room) || []; h.push(pkt); if (h.length > 30) h.shift(); history.set(c.room, h);
     for (const [, o] of clients) if (o.room === c.room) sock.send(pkt, o.port, o.addr);
+  } else if (type === 8) {
+    // DM: [8][id u32][target u32][utf8] -> target gets [8][nameLen][name][text]
+    c.seen = Date.now();
+    const now = Date.now();
+    if (now - (c.lastChat || 0) < 400 || m.length > 1200 || m.length < 10) return;
+    c.lastChat = now;
+    const t = clients.get(m.readUInt32LE(5)), text = m.subarray(9).toString().trim();
+    if (!t || !text) return;
+    const pkt = chatPacket(c.name, text); pkt[0] = 8;
+    sock.send(pkt, t.port, t.addr);
   } else if (type === 4) {
     clients.delete(id); roster(c.room);
   }
@@ -138,7 +148,7 @@ const api = {
   "GET /admin/users": (_, me) => {
     if (!isAdmin(me)) return [403, "Нужны права админа"];
     const online = new Set([...clients.values()].map(c => key(c.name)));
-    return [200, Object.values(db.accounts).map(a => ({ nick: a.nick, admin: isAdmin(a), banned: !!a.banned, online: online.has(key(a.nick)), me: key(a.nick) === key(me.nick) }))
+    return [200, Object.values(db.accounts).map(a => ({ nick: a.nick, admin: isAdmin(a), banned: !!a.banned, muted: (db.muted || []).includes(key(a.nick)), online: online.has(key(a.nick)), me: key(a.nick) === key(me.nick) }))
       .sort((x, y) => x.nick.localeCompare(y.nick))];
   },
   "POST /admin/ban": ({ nick, banned }, me) => {
@@ -155,6 +165,16 @@ const api = {
     const pass = rid(4); a.salt = rid(8); a.hash = hash(pass, a.salt);
     if (key(a.nick) !== key(me.nick)) a.token = rid(24); // others are signed out, you stay signed in
     save(); return [200, { pass }];
+  },
+  "POST /admin/kick": ({ nick }, me) => {
+    if (!isAdmin(me)) return [403, "Нужны права админа"];
+    for (const [id, c] of clients) if (key(c.name) === key(String(nick || ""))) { sock.send(Buffer.from([7, 2]), c.port, c.addr); clients.delete(id); roster(c.room); }
+    return [200, {}];
+  },
+  "POST /admin/mute": ({ nick, muted }, me) => {
+    if (!isAdmin(me)) return [403, "Нужны права админа"];
+    const k = key(String(nick || "")); db.muted = (db.muted || []).filter(x => x !== k); if (muted) db.muted.push(k);
+    save(); return [200, {}];
   },
   "POST /password": ({ old, pass }, me) => {
     const a = db.accounts[key(me.nick)]; pass = String(pass || "");
