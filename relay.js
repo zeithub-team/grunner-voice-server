@@ -14,7 +14,7 @@ let saveTimer = null;
 const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => fs.writeFileSync(DB + ".tmp", JSON.stringify(db)) || fs.renameSync(DB + ".tmp", DB), 200); };
 const rid = n => crypto.randomBytes(n).toString("hex");
 const hash = (pass, salt) => crypto.scryptSync(pass, salt, 32).toString("hex");
-const byToken = t => t && Object.values(db.accounts).find(a => a.token === t);
+const byToken = t => t && Object.values(db.accounts).find(a => a.token === t && !a.banned);
 const key = nick => nick.trim().toLowerCase();
 
 // ---------- UDP voice ----------
@@ -124,6 +124,7 @@ const api = {
   "POST /login": ({ nick, pass }) => {
     const a = db.accounts[key(String(nick || ""))];
     if (!a || hash(String(pass || ""), a.salt) !== a.hash) return [401, "Неверный ник или пароль"];
+    if (a.banned) return [403, "Профиль заблокирован на этом сервере"];
     return [200, { nick: a.nick, token: a.token }];
   },
   "GET /me": (_, me) => [200, { nick: me.nick, name: SERVER_NAME, servers: [view(main(me), me)] }],
@@ -132,6 +133,34 @@ const api = {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return [403, "Неверный мастер-токен"];
     db.admins = db.admins || []; if (!db.admins.includes(key(me.nick))) db.admins.push(key(me.nick)); save();
     return [200, view(main(me), me)];
+  },
+  // ---- admin (master token holders) ----
+  "GET /admin/users": (_, me) => {
+    if (!isAdmin(me)) return [403, "Нужны права админа"];
+    const online = new Set([...clients.values()].map(c => key(c.name)));
+    return [200, Object.values(db.accounts).map(a => ({ nick: a.nick, admin: isAdmin(a), banned: !!a.banned, online: online.has(key(a.nick)), me: key(a.nick) === key(me.nick) }))
+      .sort((x, y) => x.nick.localeCompare(y.nick))];
+  },
+  "POST /admin/ban": ({ nick, banned }, me) => {
+    if (!isAdmin(me)) return [403, "Нужны права админа"];
+    const a = db.accounts[key(String(nick || ""))]; if (!a) return [404, "Профиль не найден"];
+    if (key(a.nick) === key(me.nick)) return [400, "Нельзя заблокировать себя"];
+    a.banned = !!banned;
+    if (a.banned) { a.token = rid(24); for (const [id, c] of clients) if (key(c.name) === key(a.nick)) { clients.delete(id); roster(c.room); } }
+    save(); return [200, {}];
+  },
+  "POST /admin/password": ({ nick }, me) => {
+    if (!isAdmin(me)) return [403, "Нужны права админа"];
+    const a = db.accounts[key(String(nick || ""))]; if (!a) return [404, "Профиль не найден"];
+    const pass = rid(4); a.salt = rid(8); a.hash = hash(pass, a.salt);
+    if (key(a.nick) !== key(me.nick)) a.token = rid(24); // others are signed out, you stay signed in
+    save(); return [200, { pass }];
+  },
+  "POST /password": ({ old, pass }, me) => {
+    const a = db.accounts[key(me.nick)]; pass = String(pass || "");
+    if (hash(String(old || ""), a.salt) !== a.hash) return [403, "Неверный текущий пароль"];
+    if (pass.length < 4) return [400, "Пароль: минимум 4 символа"];
+    a.salt = rid(8); a.hash = hash(pass, a.salt); save(); return [200, {}];
   },
   "GET /info": () => [200, { name: SERVER_NAME, accounts: Object.keys(db.accounts).length }],
   "POST /servers": ({ name }, me) => {
