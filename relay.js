@@ -94,8 +94,7 @@ const SERVER_NAME = process.env.SERVER_NAME || "GRunner";
 // Master token: whoever enters it in GRunner becomes admin. MASTER_TOKEN env, else generated once and kept in data/.
 if (!process.env.MASTER_TOKEN && !db.master) { db.master = rid(16); save(); }
 const MASTER = process.env.MASTER_TOKEN || db.master;
-try { fs.writeFileSync((process.env.DATA_DIR || "/app/data") + "/master-token.txt", MASTER + "
-", { mode: 0o600 }); } catch {}
+try { fs.writeFileSync((process.env.DATA_DIR || "/app/data") + "/master-token.txt", MASTER + "\n", { mode: 0o600 }); } catch {}
 console.log("master token: see data/master-token.txt");
 const isAdmin = me => key(me.nick) === key(process.env.ADMIN || "") || db.admin === key(me.nick) || (db.admins || []).includes(key(me.nick));
 function main(me) {
