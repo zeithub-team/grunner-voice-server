@@ -88,9 +88,21 @@ setInterval(() => {
 sock.bind(UDP_PORT);
 
 // ---------- HTTP API ----------
+// TeamSpeak-style: the host IS the server. One shared server "main", every account is in it.
+// Admin = ADMIN env nick, else the first registered account. Anyone creates channels; creator or admin deletes.
+const SERVER_NAME = process.env.SERVER_NAME || "GRunner";
+const isAdmin = me => key(me.nick) === key(process.env.ADMIN || "") || db.admin === key(me.nick);
+function main(me) {
+  if (!db.servers.main) { db.servers.main = { id: "main", name: SERVER_NAME, code: "", owner: "", members: [], channels: [{ id: rid(3), name: "Общий" }, { id: rid(3), name: "Игра" }] }; save(); }
+  const s = db.servers.main; s.name = SERVER_NAME;
+  if (!db.admin && Object.keys(db.accounts).length) { db.admin = Object.keys(db.accounts)[0]; save(); }
+  if (me && !s.members.includes(key(me.nick))) { s.members.push(key(me.nick)); save(); }
+  return s;
+}
 const view = (s, me) => ({
-  id: s.id, name: s.name, code: s.code, owner: s.owner === key(me.nick),
-  channels: s.channels.map(ch => ({ id: ch.id, name: ch.name, members: members(`${s.id}/${ch.id}`).map(([, c]) => c.name) })),
+  id: s.id, name: s.name, code: s.code, owner: s.id === "main" ? isAdmin(me) : s.owner === key(me.nick),
+  channels: s.channels.map(ch => ({ id: ch.id, name: ch.name, mine: ch.by === key(me.nick) || isAdmin(me),
+    members: members(`${s.id}/${ch.id}`).map(([, c]) => c.name) })),
 });
 const hits = new Map(); // ip -> [count, resetAt] — от перебора паролей
 
@@ -109,7 +121,8 @@ const api = {
     if (!a || hash(String(pass || ""), a.salt) !== a.hash) return [401, "Неверный ник или пароль"];
     return [200, { nick: a.nick, token: a.token }];
   },
-  "GET /me": (_, me) => [200, { nick: me.nick, servers: Object.values(db.servers).filter(s => s.members.includes(key(me.nick))).map(s => view(s, me)) }],
+  "GET /me": (_, me) => [200, { nick: me.nick, name: SERVER_NAME, servers: [view(main(me), me)] }],
+  "GET /info": () => [200, { name: SERVER_NAME, accounts: Object.keys(db.accounts).length }],
   "POST /servers": ({ name }, me) => {
     name = String(name || "").trim();
     if (!name || name.length > 40) return [400, "Название: от 1 до 40 символов"];
@@ -131,14 +144,16 @@ const api = {
   },
   "POST /channels": ({ server, name }, me) => {
     const s = db.servers[server]; name = String(name || "").trim();
-    if (!s || s.owner !== key(me.nick)) return [403, "Каналы создаёт владелец сервера"];
+    if (!s || !s.members.includes(key(me.nick))) return [403, "Нет доступа к серверу"];
     if (!name || name.length > 32) return [400, "Название: от 1 до 32 символов"];
-    s.channels.push({ id: rid(3), name }); save(); return [200, view(s, me)];
+    if (s.channels.length >= 50) return [400, "Слишком много каналов"];
+    s.channels.push({ id: rid(3), name, by: key(me.nick) }); save(); return [200, view(s, me)];
   },
   "POST /channels/delete": ({ server, id }, me) => {
-    const s = db.servers[server];
-    if (!s || s.owner !== key(me.nick)) return [403, "Каналы удаляет владелец сервера"];
-    s.channels = s.channels.filter(ch => ch.id !== id); save(); return [200, view(s, me)];
+    const s = db.servers[server], ch = s && s.channels.find(c => c.id === id);
+    if (!ch) return [404, "Канал не найден"];
+    if (!(ch.by === key(me.nick) || isAdmin(me) || (s.id !== "main" && s.owner === key(me.nick)))) return [403, "Канал удаляет его создатель или админ"];
+    s.channels = s.channels.filter(c => c.id !== id); save(); return [200, view(s, me)];
   },
 };
 
@@ -164,7 +179,7 @@ http.createServer((req, res) => {
   req.on("data", d => { raw += d; if (raw.length > 4096) req.destroy(); });
   req.on("end", () => {
     let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { return send(400, "Bad JSON"); }
-    const needAuth = !["/register", "/login"].includes(req.url);
+    const needAuth = !["/register", "/login", "/info"].includes(req.url.split("?")[0]);
     const me = byToken((req.headers.authorization || "").replace("Bearer ", ""));
     if (needAuth && !me) return send(401, "Войдите в профиль заново");
     try { const [code, out] = fn(body, me); send(code, out); } catch (e) { send(500, "Ошибка сервера"); }
