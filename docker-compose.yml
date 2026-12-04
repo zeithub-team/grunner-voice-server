@@ -1,0 +1,11 @@
+# GRunner voice server: accounts/servers API (HTTP 9989) + voice relay (UDP 9988). Data in ./data.
+services:
+  voice:
+    image: node:22-alpine
+    container_name: grunner-voice
+    restart: unless-stopped
+    working_dir: /app
+    command: node relay.js
+    volumes: ["./relay.js:/app/relay.js:ro", "./data:/app/data"]
+    ports: ["9988:9988/udp", "9989:9989"]
+    mem_limit: 128m
