@@ -8,4 +8,5 @@ services:
     command: node relay.js
     volumes: ["./relay.js:/app/relay.js:ro", "./data:/app/data"]
     ports: ["9988:9988/udp", "9989:9989"]
+    environment: ["SERVER_NAME=GRunner"]   # add "ADMIN=<nick>" to pick the admin
     mem_limit: 128m
